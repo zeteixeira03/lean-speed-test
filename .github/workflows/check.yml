@@ -96,7 +96,8 @@ jobs:
           for r in bad:
               print("FAILED", r["file"], r["message"][:300].replace("\n", " "))
           print(f"{len(results)} of {expected} files have a result, {len(bad)} failed")
-          print("RESULTS " + json.dumps(results))
+          for r in results:
+              print("RESULT " + json.dumps(r))
           json.dump(results, open("results.json", "w"), indent=1)
           sys.exit(1 if bad or not results or len(results) != expected else 0)
           EOF
