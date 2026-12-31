@@ -1,0 +1,105 @@
+name: check
+run-name: check ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      files: {description: "Lean files, with a space between them", required: true, type: string}
+      parallel: {description: "Files at the same time on each machine (1 to 4)", default: "4", type: string}
+      machines: {description: "Largest number of machines (1 to 20)", default: "20", type: string}
+      mathlib: {description: "Install Mathlib", default: false, type: boolean}
+      tag: {description: "Name of this run", default: "manual", type: string}
+
+permissions:
+  contents: read
+
+env:
+  LEAN: v4.37.1
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.split.outputs.groups }}
+    steps:
+      - id: split
+        env:
+          FILES: ${{ inputs.files }}
+          MACHINES: ${{ inputs.machines }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os
+          files = os.environ["FILES"].split()
+          n = max(1, min(int(os.environ["MACHINES"]), 20, len(files)))
+          print("groups=" + json.dumps([{"id": i, "files": " ".join(files[i::n])} for i in range(n)]))
+          EOF
+
+  check:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    env:
+      ELAN_HOME: /opt/elan
+      MATHLIB_CACHE_DIR: /opt/mathlib-ltar
+      MATHLIB_NO_CACHE_ON_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo mkdir -p /opt/elan /opt/lean-base /opt/mathlib-ltar && sudo chown "$USER" /opt/elan /opt/lean-base /opt/mathlib-ltar
+      - id: lean
+        uses: actions/cache@v6
+        with: {path: /opt/elan, key: "lean-${{ env.LEAN }}"}
+      - if: steps.lean.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --no-modify-path --default-toolchain "leanprover/lean4:$LEAN"
+      - run: echo /opt/elan/bin >> "$GITHUB_PATH"
+      - if: inputs.mathlib
+        uses: actions/cache@v6
+        with: {path: /opt/mathlib-ltar, key: "mathlib-${{ env.LEAN }}"}
+      - if: inputs.mathlib
+        working-directory: /opt/lean-base
+        run: |
+          echo "leanprover/lean4:$LEAN" > lean-toolchain
+          printf 'name = "leanbase"\n\n[[require]]\nname = "mathlib"\nscope = "leanprover-community"\ngit = "https://github.com/leanprover-community/mathlib4.git"\nrev = "%s"\n' "$LEAN" > lakefile.toml
+          git clone -q --depth 1 --branch "$LEAN" https://github.com/leanprover-community/mathlib4.git .lake/packages/mathlib
+          lake update && lake exe cache get
+          df -h /
+      - env:
+          FILES: ${{ matrix.group.files }}
+          PARALLEL: ${{ inputs.parallel }}
+        run: python3 run_lean.py out "$PARALLEL" $FILES
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: {name: "group-${{ matrix.group.id }}", path: out, if-no-files-found: error}
+
+  report:
+    needs: [plan, check]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GROUPS_JSON: ${{ needs.plan.outputs.groups }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: {pattern: "group-*", path: parts}
+      - run: |
+          python3 - <<'EOF'
+          import glob, json, os, sys
+          results = [r for p in sorted(glob.glob("parts/**/results.json", recursive=True)) for r in json.load(open(p))]
+          expected = sum(len(g["files"].split()) for g in json.loads(os.environ["GROUPS_JSON"] or "[]"))
+          bad = [r for r in results if not r["pass"]]
+          for r in bad:
+              print("FAILED", r["file"], r["message"][:300].replace("\n", " "))
+          print(f"{len(results)} of {expected} files have a result, {len(bad)} failed")
+          print("RESULTS " + json.dumps(results))
+          json.dump(results, open("results.json", "w"), indent=1)
+          sys.exit(1 if bad or not results or len(results) != expected else 0)
+          EOF
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: {name: results, path: results.json}
