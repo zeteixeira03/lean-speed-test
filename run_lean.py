@@ -3,12 +3,13 @@
 
 Usage: run_lean.py OUT_DIR JOBS FILE...
 JOBS files run at the same time, each with one Lean thread. The same file can be given more than once.
+With JOBS = 1,2,4 the full list runs three times: with 1, then 2, then 4 files at the same time.
 Writes OUT_DIR/results.json and one log for each file. The exit code is 0 only if every file passes.
 """
 import glob, hashlib, json, os, platform, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
-out, jobs, files = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+out, levels, files = sys.argv[1], [int(n) for n in sys.argv[2].split(",")], sys.argv[3:]
 os.makedirs(out, exist_ok=True)
 env = dict(os.environ)
 packages = glob.glob("/opt/lean-base/.lake/packages/*/.lake/build/lib/lean")
@@ -19,7 +20,7 @@ cpu = next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if l.startswi
 
 
 def check(item):
-    number, path = item
+    number, jobs, path = item
     log = os.path.join(out, f"{number:04d}_{os.path.basename(path)}.log")
     result = {"file": path, "sha256": None, "lean": version, "cpu": cpu, "jobs": jobs, "log": os.path.basename(log)}
     try:
@@ -40,8 +41,10 @@ def check(item):
     return result
 
 
-with ThreadPoolExecutor(jobs) as pool:
-    results = list(pool.map(check, enumerate(files)))
+results = []
+for jobs in levels:
+    with ThreadPoolExecutor(jobs) as pool:
+        results += pool.map(check, [(len(results) + i, jobs, f) for i, f in enumerate(files)])
 with open(os.path.join(out, "results.json"), "w") as stream:
     json.dump(results, stream, indent=1)
 sys.exit(0 if results and all(r["pass"] for r in results) else 1)

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       files: {description: "Lean files, with a space between them", required: true, type: string}
-      parallel: {description: "Files at the same time on each machine (1 to 4)", default: "4", type: string}
+      parallel: {description: "Files at the same time on each machine (1 to 4), or 1,2,4 for all three", default: "4", type: string}
       machines: {description: "Largest number of machines (1 to 20)", default: "20", type: string}
       mathlib: {description: "Install Mathlib", default: false, type: boolean}
       tag: {description: "Name of this run", default: "manual", type: string}
@@ -84,6 +84,7 @@ jobs:
     timeout-minutes: 10
     env:
       GROUPS_JSON: ${{ needs.plan.outputs.groups }}
+      PARALLEL: ${{ inputs.parallel }}
     steps:
       - uses: actions/download-artifact@v8
         with: {pattern: "group-*", path: parts}
@@ -91,7 +92,7 @@ jobs:
           python3 - <<'EOF'
           import glob, json, os, sys
           results = [r for p in sorted(glob.glob("parts/**/results.json", recursive=True)) for r in json.load(open(p))]
-          expected = sum(len(g["files"].split()) for g in json.loads(os.environ["GROUPS_JSON"] or "[]"))
+          expected = sum(len(g["files"].split()) for g in json.loads(os.environ["GROUPS_JSON"] or "[]")) * len(os.environ["PARALLEL"].split(","))
           bad = [r for r in results if not r["pass"]]
           for r in bad:
               print("FAILED", r["file"], r["message"][:300].replace("\n", " "))
